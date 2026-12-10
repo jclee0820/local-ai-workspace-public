@@ -104,7 +104,7 @@ def summarize(text: str, preset: str = style_presets.DEFAULT_PRESET, topic: str 
 
     # Reduce (입력이 길면 계층적으로 먼저 병합)
     level = 0
-    while sum(len(m) for m in maps) > REDUCE_BATCH and len(maps) > 1:
+    while sum(len(m) for m in maps) > REDUCE_BATCH and len(maps) > 1 and level < 3:
         level += 1
         groups, cur, grp = [], [], 0
         for m in maps:
@@ -117,11 +117,17 @@ def summarize(text: str, preset: str = style_presets.DEFAULT_PRESET, topic: str 
         for gi, g in enumerate(groups, 1):
             say(0.85, f"🔄 [Map-Reduce 진행 중] 중간 병합 {level}단계 {gi}/{len(groups)}...")
             new.append(step_fn([{"role": "system", "content": sysmsg},
-                                {"role": "user", "content": "다음 요약들을 수치 손실 없이 하나로 합쳐 개조식으로 압축하라.\n\n" + "\n\n".join(g)}], opts))
-        if len(new) >= len(maps):
+                                {"role": "user", "content": f"다음 요약들을 수치 손실 없이 하나로 합쳐 개조식으로 압축하라. "
+                                 f"중복·수식어를 덜어 {max(1200, sum(len(x) for x in g) // 2)}자 이내로 쓸 것.\n\n" + "\n\n".join(g)}], opts))
+        shrunk = sum(len(x) for x in new) < 0.8 * sum(len(m) for m in maps)
+        if len(new) >= len(maps) or not shrunk:      # 모델이 줄이지 못하면 더 돌려도 시간만 듦 → 이번 결과로 마무리
+            maps = new if len(new) < len(maps) else maps
             break
         maps_reduced = new
         maps = maps_reduced
+    tot = sum(len(m) for m in maps)
+    if tot > REDUCE_BATCH:                             # 그래도 길면 조각마다 같은 비율로 잘라 문맥 한도(8k 토큰) 안에 맞춤
+        maps = [m[: int(len(m) * REDUCE_BATCH / tot)] for m in maps]
     say(0.92, "🔄 [Map-Reduce 진행 중] 종합 병합(Reduce) 중...")
     extra = f"\n- 사용자 추가 지시: {extra_instruction}" if extra_instruction else ""
     final = chat_fn([{"role": "system", "content": sysmsg},

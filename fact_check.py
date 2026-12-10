@@ -29,6 +29,8 @@ def check(output: str, source: str, limit: int = 300) -> dict:
             continue
         line = _clean_line(raw)
         for m in NUM.finditer(line):
+            if re.match(r"\.\d", line[m.end():]):                    # 조항 번호 §5.3.1 처럼 점이 둘 이상 → 수치가 아님
+                continue
             whole, frac, unit = m.group(1), m.group(2) or "", (m.group(3) or "").strip()
             digits = whole.replace(",", "") + frac
             if not unit and not frac and len(digits) < 2:              # 단위 없는 한 자리 수는 순번일 때가 많아 제외

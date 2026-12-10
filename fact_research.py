@@ -222,8 +222,10 @@ def select(pages, focus, layout, budget=3800):
     for _, c in picks:
         if used + len(c) > budget:
             c = c[: budget - used]
-        if len(c) < 150:
-            break
+            if len(c) < 150:                              # 예산을 다 씀
+                break
+        if len(c.split("\n", 1)[-1].strip()) < 40:       # 본문이 거의 없는 섹션(빈 '개요' 등)은 건너뜀
+            continue
         out.append(c)
         used += len(c)
     return "\n\n".join(out)

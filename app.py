@@ -266,7 +266,7 @@ def page_header(title, desc, icon="✳"):
 
 
 PAGES = {"chat": ":material/forum: AI 비서", "doc": ":material/description: 문서 요약·추출",
-         "compare": ":material/difference: 문서 비교", "report": ":material/edit_note: 보고서·기안문",
+         "compare": ":material/difference: 문서 비교", "minutes": ":material/mic: 회의록", "report": ":material/edit_note: 보고서·기안문",
          "slides": ":material/slideshow: 발표 슬라이드", "web": ":material/web: 웹페이지",
          "diagram": ":material/account_tree: 다이어그램", "mindmap": ":material/hub: 마인드맵", "gantt": ":material/view_timeline: WBS·간트 차트",
          "image": ":material/image: 이미지 생성", "history": ":material/inventory_2: 작업 보관함"}
@@ -281,7 +281,8 @@ with st.sidebar:
     st.markdown('<div class="side-label">설정</div>', unsafe_allow_html=True)
     MODEL_LABELS = {"gemma4:26b": "Gemma 4 26B · 고성능 (약 20GB)",
                     "qwen3:14b": "Qwen3 14B · 가벼움 (약 10GB)",
-                    "qwen2.5:14b": "Qwen2.5 14B · 가벼움 (약 10GB)"}
+                    "qwen2.5:14b": "Qwen2.5 14B · 가벼움 (약 10GB)",
+                    "inkling-2-mini:latest": "Inkling 2 Mini 26B · 실험적, 그림 이해 (약 19GB)"}
     with st.expander(":material/neurology: AI 모델", expanded=False):
       if _PW:                                                   # 서버 모드: 한 사람이 모델을 바꾸면 다른 사람의 작업이 끊기므로 화면에서는 못 바꿈
         st.caption(f"현재 모델: {MODEL_LABELS.get(llm_client.MODEL, llm_client.MODEL)}")
@@ -378,6 +379,13 @@ with st.sidebar:
                         st.caption(f"{nm} — {why}")
         st.toggle("AI 비서가 지식보관함을 자동으로 참고", value=True, key="kb_auto",
                   help="문서를 첨부하지 않고 질문하면 지식보관함에서 관련 내용을 찾아 출처와 함께 답합니다.")
+        import kb_feedback
+        _fs = kb_feedback.stats()
+        if _fs["total"]:
+            st.caption(f"질의응답 기록 {_fs['total']}건 · 👍 {_fs['good']} · 👎 {_fs['bad']}")
+            st.download_button("질의응답 기록 받기 (엑셀)", kb_feedback.to_xlsx(), "지식보관함_질의응답_기록.xlsx",
+                               "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", key="kb_log_dl",
+                               width="stretch", help="어떤 질문에 틀렸는지 보고 문서를 보강하거나 용어를 추가하세요.")
         docs = rag_engine.list_documents()
         st.caption((f"저장된 문서 {len(docs)}개 · 조각 {sum(docs.values()):,}개"
                     + (" — " + " · ".join(list(docs)[:6]) + (" …" if len(docs) > 6 else ""))) if docs else "저장된 문서 없음")
@@ -1140,6 +1148,19 @@ def _render_artifacts(arts, mi):
                 for n, f, pg, snip in a["items"]:
                     st.markdown(f"**[{n}] {f} · {pg}**")
                     st.caption(snip[:400] + ("…" if len(snip) > 400 else ""))
+        elif a["type"] == "kb_rate":
+            import kb_feedback
+            if a.get("done"):
+                st.caption(f"평가 고맙습니다 ({a['done']}). 관리자가 모아 지식보관함을 개선합니다.")
+            else:
+                r1, r2, r3 = st.columns([1, 1, 4])
+                note = r3.text_input("의견", key=k + "_n", placeholder="틀렸다면 바른 답이나 근거 조항 (선택)",
+                                     label_visibility="collapsed")
+                for col, good, lab in ((r1, True, "👍 정확"), (r2, False, "👎 틀림")):
+                    if col.button(lab, key=k + ("_g" if good else "_b"), width="stretch"):
+                        kb_feedback.rate(a["qid"], good, note)
+                        a["done"] = "정확" if good else "틀림"
+                        st.rerun()
         elif a["type"] == "save_answer":
             if st.button("📌 이 답변을 보관함에 저장", key=k):
                 remember("answer", a["title"], a["text"])
@@ -1293,7 +1314,7 @@ if PAGE == "chat":
                                 arts.append({"type": "sources", "items": used})
                             parts.append(out)
                         elif (SS.get("kb_auto", True) and not SS.get("use_web") and rag_engine.count()
-                              and rag_engine.is_relevant(msg, _kb := rag_engine.search_hits(msg, k=6, max_chars=4200))):
+                              and rag_engine.is_relevant(msg, _kb := rag_engine.search_hits(msg, k=10, max_chars=7000))):
                             out, used = doc_qa.answer_kb(msg, [(h["source"], h["page"] or "본문", h["text"]) for h in _kb],
                                                          llm_client.chat, hist, stream_callback=lambda t: ph.markdown(t + " ▌"))
                             ph.empty()
@@ -1302,6 +1323,8 @@ if PAGE == "chat":
                                 for n, f, pg, _ in used:
                                     out = out.replace(f"[{n}]", f"[{n}·{os.path.basename(f)[:24]}{'' if pg == '본문' else ' ' + pg}]")
                                 arts.append({"type": "sources", "items": used})
+                                import kb_feedback
+                                arts.append({"type": "kb_rate", "qid": kb_feedback.log_answer(msg, out, used, llm_client.MODEL)})
                             parts.append(out)
                         else:
                             ctx = build_context(msg, "chat")
@@ -1488,6 +1511,66 @@ if PAGE == "compare":
             except Exception as e:
                 d3.caption(f"HWPX 변환 오류: {e}")
             st.html(dcmp.to_html(cres, C["old"], C["new"]))
+
+
+# ---- 회의록: 녹음 → 받아쓰기 → 회의록 초안 (모두 PC 안에서 처리)
+if PAGE == "minutes":
+    import meeting_minutes as mmin
+    page_header("회의록", "회의 녹음 파일을 올리면 PC 안에서 받아쓰고, 논의·결정·조치 사항으로 정리한 회의록 초안을 만듭니다. "
+                "녹음은 외부로 나가지 않습니다.")
+    if not mmin.available():
+        st.error("음성 인식 프로그램(faster-whisper)이 설치되어 있지 않습니다. 설치 파일을 다시 실행하면 함께 설치됩니다.")
+        st.stop()
+    if not mmin.model_ready():
+        st.info("처음 한 번 음성 인식 모델(약 1.6GB)을 내려받습니다. 회의록 만들기를 누르면 자동으로 받습니다.")
+    au = st.file_uploader("회의 녹음 파일", type=mmin.AUDIO_TYPES, key="min_audio",
+                          help="휴대폰 녹음(m4a), mp3, wav, 동영상(mp4) 모두 됩니다.")
+    mc1, mc2 = st.columns(2)
+    m_title = mc1.text_input("회의명", key="min_title", placeholder="예) 스마트 교차로 사업 착수 회의")
+    m_when = mc2.text_input("일시", key="min_when", placeholder="예) 2026. 12. 10.(목) 14:00")
+    mc3, mc4 = st.columns(2)
+    m_where = mc3.text_input("장소", key="min_where", placeholder="예) 본부 3층 회의실")
+    m_who = mc4.text_input("참석자", key="min_who", placeholder="예) ○○과장, △△팀장 외 5명")
+    m_agenda = st.text_area("안건 (선택)", key="min_agenda", height=80,
+                            placeholder="미리 정한 안건을 적으면 안건별로 묶어 정리합니다.")
+    m_hint = st.text_input("자주 나오는 고유명사·용어 (선택)", key="min_hint",
+                           placeholder="예) C-ITS, SPaT, 대전 자율주행 시범지구 — 받아쓰기 정확도가 올라갑니다")
+    if st.button("회의록 만들기", type="primary", key="min_btn", icon=":material/mic:", disabled=au is None):
+        try:
+            with st.status("🎙️ 녹음을 받아쓰는 중… (1시간 녹음은 이 PC에서 수십 분 걸릴 수 있습니다)") as stt:
+                bar = st.progress(0.0)
+                if not mmin.model_ready():
+                    stt.update(label="음성 인식 모델 내려받는 중… (처음 한 번, 약 1.6GB)")
+                    mmin.download_model()
+                tr = mmin.transcribe(au.getvalue(), au.name, m_hint,
+                                     progress=lambda f, m_: (bar.progress(f), stt.update(label=m_)))
+                if not tr["segments"]:
+                    raise ValueError("녹음에서 말소리를 찾지 못했습니다.")
+                bar.progress(0.0)
+                stt.update(label="✍️ 회의록 정리 중…")
+                ph = st.empty()
+                md = mmin.make_minutes(tr, {"title": m_title, "when": m_when, "where": m_where, "who": m_who,
+                                            "agenda": m_agenda, "hint": m_hint}, llm_client.chat,
+                                       progress=lambda f, m_: (bar.progress(f), stt.update(label=m_)),
+                                       stream_callback=lambda t: ph.markdown(t + " ▌"))
+                ph.empty()
+                md = exporters.strip_non_korean_cjk(md)
+                stt.update(label=f"✅ 완료 · 녹음 {mmin.fmt_ts(tr['duration'])}", state="complete")
+            SS.results["min"] = {"md": md, "tr": mmin.transcript_text(tr), "title": (m_title or "회의").strip()}
+        except Exception as e:
+            st.error(f"회의록을 만들지 못했습니다: {e}")
+    if SS.results.get("min"):
+        R = SS.results["min"]
+        remember("minutes", R["title"][:60], R["md"], {"받아쓰기.txt": R["tr"].encode("utf-8")})
+        tab1, tab2 = st.tabs(["회의록", "받아쓰기 원문"])
+        with tab1:
+            show_doc(R["md"])
+            download_row(R["md"], "min", order=("hwpx", "docx", "pdf", "md"), stem=f"{R['title'][:40]} 회의록")
+        with tab2:
+            st.caption("시간 표시를 보고 녹음의 해당 부분을 다시 들어 확인할 수 있습니다.")
+            st.text_area("받아쓰기", R["tr"], height=360, key="min_tr_view", label_visibility="collapsed")
+            st.download_button("⬇ 받아쓰기 TXT 다운로드", R["tr"].encode("utf-8"), f"{R['title'][:40]} 받아쓰기.txt",
+                               "text/plain", key="min_tr_dl")
 
 
 # ---- 마인드맵

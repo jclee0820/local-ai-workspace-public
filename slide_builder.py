@@ -171,9 +171,33 @@ def _partition(items, k, key=_size, brk=None):
     return out[::-1]
 
 
+def _split_long(units, n, min_chars=500):
+    """조각 수가 요청 장수보다 적으면 가장 긴 조각을 문단 경계에서 반으로 나눔 (제목 구조가 없는 문서 대비)."""
+    units = list(units)
+    while len(units) < n:
+        j = max(range(len(units)), key=lambda i: len(units[i]["text"])) if units else None
+        if j is None or len(units[j]["text"]) < 2 * min_chars:
+            break
+        u = units[j]
+        lines = u["text"].split("\n")
+        if len(lines) < 2:
+            break
+        half, acc, cut = len(u["text"]) / 2, 0, 1
+        for i, ln in enumerate(lines[:-1], 1):
+            acc += len(ln) + 1
+            cut = i
+            if acc >= half:
+                break
+        a = {**u, "text": "\n".join(lines[:cut])}
+        b = {**u, "text": "\n".join(lines[cut:]), "tables": [], "figures": []}
+        units[j:j + 1] = [a, b]
+    return units
+
+
 def plan(chapters, units, n):
     """n 장을 장별 분량에 비례해 배분(장마다 최소 1장) → 장 안에서 절 경계를 살려 나눔. → [[unit…]…]"""
     n = max(1, n)
+    units = _split_long(units, n)
     by = [[u for u in units if u["chap"] == c] for c in chapters]
     if n < len(by):                                                        # 장 수보다 적으면 장끼리 묶음
         return [sum(g, []) for g in _partition(by, n, key=lambda us: sum(_size(u) for u in us))]

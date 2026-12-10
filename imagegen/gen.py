@@ -88,10 +88,28 @@ def expand(request: str, llm: str, tools: list, images: list = None):
         n = len(images)
         system = REF_SYSTEM.format(n=n, more="".join(f', "image {i}"' for i in range(2, n + 1)))
         user["images"] = [_b64(p) for p in images]
-    r = requests.post(f"{OLLAMA_URL}/api/chat", json={
-        "model": llm, "stream": False, "think": False, "tools": tools,
-        "options": {"num_ctx": 8192, "temperature": 0.4},
-        "messages": [{"role": "system", "content": system}, user]}, timeout=900).json()
+    try:                                   # 그래픽 가속에서 오류가 나는 모델은 CPU로 (llm_client 와 같은 목록)
+        sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+        import llm_client as _lc
+    except Exception:
+        _lc = None
+    opts = {"num_ctx": 8192, "temperature": 0.4}
+    if _lc and llm in _lc._cpu_only():
+        opts["num_gpu"] = 0
+
+    def call(o):
+        return requests.post(f"{OLLAMA_URL}/api/chat", json={
+            "model": _lc._run_name(llm) if _lc else llm, "stream": False, "think": False, "tools": tools, "options": o,
+            "messages": [{"role": "system", "content": system}, user]}, timeout=900).json()
+    r = call(opts)
+    if "error" in r and _lc and any(k in r["error"] for k in _lc.GPU_FAIL) and "num_gpu" not in opts:
+        alias = None if _lc._fixes().get(llm, {}).get("alias") else _lc._make_nodraft(llm)
+        if alias:                                  # 보조(초안) 모델을 뺀 판으로 그래픽 가속 재시도
+            _lc._save_fix(llm, {"alias": alias})
+            r = call(opts)
+        if "error" in r and any(k in r["error"] for k in _lc.GPU_FAIL):
+            _lc._mark_cpu_only(llm)
+            r = call({**opts, "num_gpu": 0})
     secs = time.time() - t
     if "error" in r:
         raise RuntimeError(r["error"])

@@ -674,6 +674,20 @@ def search_hits(query: str, k: int = 6, max_chars: int = 3500, pool: int = 30):
                                     "text": lx["docs"][j], "dense": 0.0, "lex": 0.0, "score": 0.0})
             c["lex"] = float(sims[j])
             c["score"] += 1 / (60 + r)
+    # 질문에 문서 번호(예: KS R 1600-1, J3161, CAM)가 있고 파일 이름과 맞으면 그 문서 안에서 더 찾고 우선함
+    srcs = _named_sources(query)
+    for src in srcs:
+        try:
+            rs = col.query(query_texts=[query], n_results=min(8, n), where={"source": src})
+        except Exception:
+            continue
+        for r, (i, doc, meta, dist) in enumerate(zip(rs["ids"][0], rs["documents"][0], rs["metadatas"][0],
+                                                      rs["distances"][0])):
+            cand.setdefault(i, {"source": meta["source"], "page": meta.get("page", ""), "text": doc,
+                                "dense": 1 - dist, "lex": 0.0, "score": 1 / (60 + r)})
+    for c in cand.values():
+        if c["source"] in srcs:
+            c["score"] += 1 / 60
     out, total = [], 0
     for c in sorted(cand.values(), key=lambda x: -x["score"]):
         if len(out) >= k:
@@ -683,6 +697,29 @@ def search_hits(query: str, k: int = 6, max_chars: int = 3500, pool: int = 30):
         out.append(c)
         total += len(c["text"])
     return out
+
+
+def _named_sources(query: str) -> set:
+    """질문 속 문서 번호와 맞는 지식보관함 파일 이름들. 번호는 띄어쓰기·점·하이픈을 무시하고 비교하되,
+    '1600-1' 이 '1600-10' 에 붙지 않도록 숫자 경계를 지킴."""
+    toks = {re.sub(r"[\s.]", "", t).lower() for t in
+            re.findall(r"[A-Za-z]*\s?\d[\d.\-]*\d|[A-Za-z]*\s?\d+|(?<![A-Za-z])[A-Z]{3,5}(?![A-Za-z])", query)}
+    toks = {t for t in toks if len(t) >= 3}
+    if not toks:
+        return set()
+    hit = {}
+    for src in list_documents():
+        name = re.sub(r"[\s.]", "", src).lower()
+        for t in toks:
+            if any(not (m.end() < len(name) and name[m.end()].isdigit())
+                   and not (m.start() > 0 and name[m.start() - 1].isdigit())
+                   for m in re.finditer(re.escape(t), name)):
+                hit[src] = hit.get(src, 0) + 1
+    if not hit:
+        return set()
+    best = max(hit.values())                         # 'ETSI CAM' → ETSI 문서 셋 중 CAM 까지 맞는 하나
+    out = {s_ for s_, v in hit.items() if v == best}
+    return out if len(out) <= 4 else set()          # 너무 많이 맞으면(예: '1600' 만) 구분 효과 없음
 
 
 def coverage(query: str, text: str) -> float:

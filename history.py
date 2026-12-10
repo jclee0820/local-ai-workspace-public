@@ -10,7 +10,7 @@ import shutil
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "outputs", "history")
 KINDS = {"doc": "문서 요약·추출", "report": "보고서·기안문", "slides": "발표 슬라이드", "web": "웹페이지",
          "gantt": "WBS·간트 차트", "image": "이미지", "answer": "AI 비서 답변", "diagram": "다이어그램", "mindmap": "마인드맵",
-         "compare": "문서 비교"}
+         "compare": "문서 비교", "minutes": "회의록"}
 
 
 def _hash(text, files, meta_key):

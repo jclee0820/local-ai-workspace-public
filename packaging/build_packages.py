@@ -12,13 +12,13 @@ import sys
 import tarfile
 import zipfile
 
-VERSION = "1.9.0"
+VERSION = "1.10.0"
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 DIST = os.path.join(ROOT, "dist")
 
 EXCLUDE_DIRS = {".venv", "chroma_db", "outputs", "dist", "packaging", "tmp", "__pycache__", "샘플결과", "_cache",
-                "ComfyUI", "refs", ".git", ".claude"}
+                "ComfyUI", "refs", ".git", ".claude", "stt_models"}
 EXCLUDE_FILES = {"last_metrics.json", "app_backup_before_redesign.py", "model.json", "requirements.txt",
                  "start_workspace.bat", "로컬AI_작업실_실행.bat", "settings.json", "comfyui.zip"}
 EXCLUDE_EXT = {".log", ".pyc", ".part"}
