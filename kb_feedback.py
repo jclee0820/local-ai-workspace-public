@@ -56,6 +56,7 @@ def stats() -> dict:
 
 def to_xlsx() -> bytes:
     from openpyxl import Workbook
+    from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE
     from openpyxl.styles import Alignment, Font, PatternFill
     wb = Workbook()
     ws = wb.active
@@ -66,7 +67,11 @@ def to_xlsx() -> bytes:
         c.font = Font(bold=True)
         c.fill = PatternFill("solid", fgColor="EDE7DF")
     for r in records():
-        ws.append([r["t"], r["q"], r["a"], "\n".join(r["src"]), r["rate"], r["note"], r.get("model", "")])
+        ws.append([ILLEGAL_CHARACTERS_RE.sub("", str(v)) for v in   # PDF에서 온 제어문자는 엑셀 저장을 막음
+                   (r["t"], r["q"], r["a"], "\n".join(r["src"]), r["rate"], r["note"], r.get("model", ""))])
+        for c in ws[ws.max_row]:
+            if c.data_type == "f":                             # '=' 로 시작하는 글이 수식으로 바뀌지 않게
+                c.data_type = "s"
     for col, w in zip("ABCDEFG", (16, 40, 80, 36, 8, 30, 22)):
         ws.column_dimensions[col].width = w
     for row in ws.iter_rows(min_row=2):

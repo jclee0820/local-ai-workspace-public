@@ -6,7 +6,8 @@ import difflib
 import io
 import re
 
-ART = re.compile(r"^\s*(제\s*\d+\s*조(?:\s*의\s*\d+)?)")
+# '제5조에 따라…'처럼 줄이 바뀌어 조 번호로 시작한 본문은 조문 제목이 아님
+ART = re.compile(r"^\s*(제\s*\d+\s*조(?:\s*의\s*\d+)?)(?=\s*[(（\[【<「]|\s*$|\s+(?!제\s*\d+\s*[항호조]|및\s|또는\s|내지\s|부터\s|에\s))")
 
 
 def _norm(s: str) -> str:

@@ -59,9 +59,11 @@ def transcribe(data: bytes, filename: str = "audio", hint: str = "", progress=No
     hint: 고유명사·전문용어 (인식 정확도 향상용, 200자 이내)."""
     key = hashlib.sha1(data).hexdigest() + "_" + hashlib.sha1(hint.encode("utf-8")).hexdigest()[:8]
     cpath = os.path.join(CACHE_DIR, key + ".json")
-    if os.path.isfile(cpath):
+    try:
         with open(cpath, encoding="utf-8") as f:
             return json.load(f)
+    except (OSError, ValueError):                              # 없거나, 저장하다 꺼져서 깨진 기록 → 다시 받아씀
+        pass
     ext = os.path.splitext(filename)[1] or ".audio"
     fd, tmp = tempfile.mkstemp(suffix=ext)
     try:
@@ -86,8 +88,9 @@ def transcribe(data: bytes, filename: str = "audio", hint: str = "", progress=No
         except OSError:
             pass
     os.makedirs(CACHE_DIR, exist_ok=True)
-    with open(cpath, "w", encoding="utf-8") as f:
+    with open(cpath + ".tmp", "w", encoding="utf-8") as f:
         json.dump(res, f, ensure_ascii=False)
+    os.replace(cpath + ".tmp", cpath)
     return res
 
 
@@ -144,6 +147,8 @@ def make_minutes(res: dict, meta: dict, chat_fn, progress=None, stream_callback=
         raise ValueError("녹음에서 말소리를 찾지 못했습니다.")
     agenda = (meta.get("agenda") or "").strip()
     ag = f"\n[미리 알려 준 안건]\n{agenda}\n" if agenda else ""
+    hint = (meta.get("hint") or "").strip()[:300]
+    ag += f"\n[용어 표기]\n{hint}\n" if hint else ""
     notes = []
     if len(parts) == 1:
         notes = [parts[0]]
@@ -156,6 +161,25 @@ def make_minutes(res: dict, meta: dict, chat_fn, progress=None, stream_callback=
             notes.append(chat_fn([{"role": "system", "content": SYS_NOTE},
                                   {"role": "user", "content": f"{ag}[받아쓰기 {i}/{len(parts)}]\n{p}"}],
                                  {"temperature": 0.2}))
+        for _ in range(3):                                     # 아주 긴 회의: 메모를 다시 묶어 AI 문맥 한도(8k 토큰) 안으로
+            if sum(len(n) for n in notes) <= CHUNK or len(notes) < 2:
+                break
+            groups, size = [[]], 0
+            for n in notes:
+                if groups[-1] and size + len(n) > CHUNK:
+                    groups.append([])
+                    size = 0
+                groups[-1].append(n)
+                size += len(n)
+            if progress:
+                progress(len(parts) / (len(parts) + 1), "긴 회의라 메모를 한 번 더 줄이는 중…")
+            notes = [chat_fn([{"role": "system", "content": SYS_NOTE},
+                              {"role": "user", "content": f"{ag}[앞서 정리한 메모 — 결정·조치는 빠짐없이 남기고 중복만 합쳐 "
+                                                          f"{CHUNK // max(2, len(groups) + 1)}자 이내로]\n" + "\n\n".join(g)}],
+                             {"temperature": 0.2}) for g in groups]
+        tot = sum(len(n) for n in notes)
+        if tot > CHUNK:                                        # 그래도 길면 같은 비율로 잘라 오류로 멈추지 않게
+            notes = [n[: int(len(n) * CHUNK / tot)] for n in notes]
     if progress:
         progress(len(parts) / (len(parts) + 1), "회의록 쓰는 중…")
     body = chat_fn([{"role": "system", "content": SYS_MIN},
@@ -166,6 +190,7 @@ def make_minutes(res: dict, meta: dict, chat_fn, progress=None, stream_callback=
     rows = [("일시", meta.get("when") or "미기재"), ("장소", meta.get("where") or "미기재"),
             ("참석자", meta.get("who") or "미기재"),
             ("녹음 길이", fmt_ts(res.get("duration", 0)))]
+    rows = [(a, re.sub(r"\s*\n\s*", " ", str(b)).replace("|", "｜")) for a, b in rows]    # 표가 깨지지 않게
     head = f"# {title} 회의록\n\n## 회의 개요\n| 구분 | 내용 |\n|---|---|\n" + "\n".join(f"| {a} | {b} |" for a, b in rows)
     foot = ("\n\n---\n※ 이 회의록은 녹음을 PC 안에서 자동으로 받아써 정리한 초안입니다. "
             "발언자 구분이 없으므로 담당·기한과 고유명사는 확인 후 확정하세요.")

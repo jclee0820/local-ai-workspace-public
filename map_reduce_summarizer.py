@@ -32,6 +32,9 @@ def split_by_toc(text: str):
 def _pack(sections, limit):
     chunks, cur = [], ""
     for s in sections:
+        if len(s) > limit and cur:     # 앞에 모아 둔 짧은 섹션을 먼저 내보내 원문 순서를 지킴
+            chunks.append(cur)
+            cur = ""
         while len(s) > limit:          # 너무 큰 섹션은 균등 분할
             chunks.extend(_even_split(s, limit))
             s = ""

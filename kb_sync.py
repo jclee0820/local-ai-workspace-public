@@ -16,6 +16,7 @@ MAX_BYTES = 80 * 2**20
 AUTO_EVERY = 30 * 60          # 화면을 열었을 때 마지막 동기화가 이보다 오래됐으면 자동으로 다시 훑음
 
 _LOCK = threading.Lock()
+_STATE_LOCK = threading.Lock()          # 상태 파일 읽고-고쳐-쓰기 보호 (짧게만 잡음)
 STATUS = {"running": False, "msg": "", "done": 0, "total": 0}
 
 
@@ -81,12 +82,28 @@ def add_folder(path: str) -> str:
         real = os.path.normcase(os.path.realpath(path))
         if not any(real == r or real.startswith(r.rstrip("\\/") + os.sep) for r in roots):
             return "서버 모드에서는 관리자가 허용한 폴더 아래만 연결할 수 있습니다: " + ", ".join(roots)
-    s = load_state()
-    if any(os.path.normcase(path) == os.path.normcase(f) for f in s["folders"]):
-        return "이미 연결된 폴더입니다."
-    s["folders"].append(path)
-    save_state(s)
+    with _STATE_LOCK:
+        s = load_state()
+        if any(os.path.normcase(path) == os.path.normcase(f) for f in s["folders"]):
+            return "이미 연결된 폴더입니다."
+        s["folders"].append(path)
+        save_state(s)
     return ""
+
+
+def _save_keep_settings(s: dict):
+    """동기화 도중 저장: 그 사이 사용자가 연결한 폴더·바꾼 설정을 옛 값으로 덮어쓰지 않음."""
+    with _STATE_LOCK:
+        cur = load_state()
+        s["folders"], s["hwp"] = cur["folders"], cur["hwp"]
+        save_state(s)
+
+
+def set_hwp(on: bool):
+    with _STATE_LOCK:
+        s = load_state()
+        s["hwp"] = on
+        save_state(s)
 
 
 def remove_folder(path: str):
@@ -171,8 +188,12 @@ def sync(progress=None) -> dict:
         for i, (path, src, folder, mtime, size) in enumerate(todo):
             say(i, len(todo), src)
             try:
-                with open(path, "rb") as f:
-                    data = f.read()
+                try:
+                    with open(path, "rb") as f:
+                        data = f.read()
+                except OSError as e:                           # 다른 프로그램이 쓰는 중 등: 기록하지 않고 다음에 다시 시도
+                    rep["failed"].append((src, str(e)[:120]))
+                    continue
                 n = rag_engine.add_document(os.path.basename(path), data, source=src)
                 rep["added"] += 1
                 rep["chunks"] += n
@@ -181,11 +202,11 @@ def sync(progress=None) -> dict:
                 rep["failed"].append((src, str(e)[:120]))
             s["files"][src] = {"folder": folder, "mtime": mtime, "size": size, "chunks": n}   # 실패도 기록: 매번 다시 시도하지 않음
             if i % 20 == 19:
-                save_state(s)
+                _save_keep_settings(s)
         rep["secs"] = round(time.time() - t0, 1)
         s["last"] = time.time()
         s["report"] = {**rep, "failed": rep["failed"][:30]}
-        save_state(s)
+        _save_keep_settings(s)
         say(len(todo), len(todo), "완료")
         return rep
 
@@ -198,7 +219,12 @@ def start_background() -> bool:
 
     def run():
         try:
-            sync(lambda d, t, m: STATUS.update(done=d, total=t, msg=m))
+            for _ in range(5):                                 # 도는 동안 폴더·설정이 바뀌었으면 이어서 한 번 더
+                before = load_state()
+                sync(lambda d, t, m: STATUS.update(done=d, total=t, msg=m))
+                after = load_state()
+                if (before["folders"], before["hwp"]) == (after["folders"], after["hwp"]):
+                    break
         except Exception as e:
             STATUS["msg"] = f"오류: {e}"
         finally:

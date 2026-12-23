@@ -32,7 +32,8 @@ class Index:
         """줄 단위로 묶어 조각을 만듦. 표가 조각 경계에서 잘리면 다음 조각 맨 앞에 표 머리글 행을 다시 붙임."""
         for pg, t in pages:
             lines = [re.sub(r"[ \t]+", " ", l).strip() for l in t.split("\n")]
-            lines = [l for l in lines if l]
+            lines = [l[a:a + size] for l in lines if l                # 줄바꿈 없는 긴 문단은 나눔 (통째로 두면 검색에서 빠짐)
+                     for a in (range(0, max(len(l) - 100, 1), size - 100) if len(l) > (4000 if l.startswith("|") else size) else (0,))]
             buf, n, head, prev_tbl = [], 0, None, False
             for l in lines:
                 is_tbl = l.startswith("|")

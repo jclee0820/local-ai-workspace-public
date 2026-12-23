@@ -10,7 +10,7 @@ import shutil
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "outputs", "history")
 KINDS = {"doc": "문서 요약·추출", "report": "보고서·기안문", "slides": "발표 슬라이드", "web": "웹페이지",
          "gantt": "WBS·간트 차트", "image": "이미지", "answer": "AI 비서 답변", "diagram": "다이어그램", "mindmap": "마인드맵",
-         "compare": "문서 비교", "minutes": "회의록"}
+         "compare": "문서 비교", "minutes": "회의록", "tool": "업무 도구"}
 
 
 def _hash(text, files, meta_key):
@@ -27,7 +27,12 @@ def _hash(text, files, meta_key):
 
 
 def _safe(name):
-    return re.sub(r'[\\/:*?"<>|\r\n]+', "_", name).strip()[:80] or "file"
+    """저장용 파일 이름. 길면 확장자는 남기고 줄이며, 보관함이 쓰는 이름(meta.json·text.md)과 겹치지 않게 함."""
+    name = re.sub(r'[\\/:*?"<>|\r\n]+', "_", name).strip()
+    stem, ext = os.path.splitext(name)
+    ext = ext if len(ext) <= 10 else ""
+    name = (name[: len(name) - len(ext)][: 80 - len(ext)] + ext) or "file"
+    return "_" + name if name.lower() in ("meta.json", "text.md") else name
 
 
 def save(kind: str, title: str, text: str = None, files: dict = None, meta: dict = None, dedupe_key: str = None):
@@ -44,6 +49,11 @@ def save(kind: str, title: str, text: str = None, files: dict = None, meta: dict
     names = []
     for n, data in (files or {}).items():
         n = _safe(n)
+        stem, ext = os.path.splitext(n)
+        k = 2
+        while n.lower() in {x.lower() for x in names}:         # 줄인 이름이 같아지면 번호를 붙여 덮어쓰지 않게
+            n = f"{stem[:74]}({k}){ext}"
+            k += 1
         with open(os.path.join(p, n), "wb") as f:
             f.write(data)
         names.append(n)

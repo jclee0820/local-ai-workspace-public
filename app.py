@@ -269,6 +269,7 @@ PAGES = {"chat": ":material/forum: AI 비서", "doc": ":material/description: �
          "compare": ":material/difference: 문서 비교", "minutes": ":material/mic: 회의록", "report": ":material/edit_note: 보고서·기안문",
          "slides": ":material/slideshow: 발표 슬라이드", "web": ":material/web: 웹페이지",
          "diagram": ":material/account_tree: 다이어그램", "mindmap": ":material/hub: 마인드맵", "gantt": ":material/view_timeline: WBS·간트 차트",
+         "tool": ":material/construction: 업무 도구 만들기",
          "image": ":material/image: 이미지 생성", "history": ":material/inventory_2: 작업 보관함"}
 
 # ------------------------------------------------------------------ 사이드바
@@ -361,8 +362,7 @@ with st.sidebar:
             st.rerun()
         hwp_on = st.toggle("구형 .hwp 도 읽기 (한컴오피스 필요, 파일당 10초 이상)", value=kst.get("hwp", False), key="kb_hwp")
         if hwp_on != kst.get("hwp", False):
-            kst["hwp"] = hwp_on
-            kb_sync.save_state(kst)
+            kb_sync.set_hwp(hwp_on)
         if kb_sync.STATUS["running"]:
             stt_ = kb_sync.STATUS
             st.info(f"동기화 중 {stt_['done']}/{stt_['total']} · {stt_['msg'][-40:]}")
@@ -1118,6 +1118,12 @@ def _open_mindmap(text, doc="", src="", ref=""):
     SS["mm_doc"], SS["mm_src"], SS["mm_ref"] = doc, src, ref
 
 
+def _open_tool(html_, title):
+    """작업 보관함의 업무 도구를 '업무 도구 만들기' 화면으로 불러옴."""
+    SS.results["tool"] = {"versions": [{"html": html_, "note": f"보관함에서 불러옴: {title[:30]}", "check": {}}], "cur": 0}
+    SS["page"] = "tool"
+
+
 def _goto_image(prompt):
     SS["page"] = "image"
     SS["img_req"] = prompt
@@ -1514,6 +1520,195 @@ if PAGE == "compare":
 
 
 # ---- 회의록: 녹음 → 받아쓰기 → 회의록 초안 (모두 PC 안에서 처리)
+if PAGE == "tool":
+    page_header("업무 도구 만들기", "말로 설명하면 AI가 코드를 써서 만들어 줍니다. 만든 뒤에도 '이렇게 바꿔 줘'처럼 말로 계속 고칠 수 있습니다.")
+    st.radio("만들 것", ["html", "data"], horizontal=True, key="tool_mode", label_visibility="collapsed",
+             format_func=lambda k: {"html": "🖥️ 화면 도구 — 계산기·기록장·점검표 (HTML 파일)",
+                                    "data": "📊 데이터 처리 — 엑셀·CSV 집계·정리·합치기 (파이썬)"}[k])
+
+if PAGE == "tool" and SS.get("tool_mode", "html") == "data":
+    import code_runner as cr
+    C = SS.results.setdefault("code", {"versions": [], "cur": -1})
+    st.caption("올린 파일은 PC 안의 임시 폴더에서만 처리되고, AI가 쓴 코드는 안전 울타리 안에서 돕니다 "
+               "(그 폴더 밖 파일 읽기·쓰기, 다른 프로그램 실행, 인터넷 접속은 막힘).")
+    ups = st.file_uploader("처리할 파일 (여러 개 가능)", type=[e.lstrip(".") for e in cr.DATA_EXT], accept_multiple_files=True,
+                           key="code_up")
+    cfiles = {}
+    for u in ups or []:                                     # 다른 폴더의 같은 이름 파일도 서로 덮어쓰지 않게 번호를 붙임
+        n_, k_ = u.name, 2
+        while n_ in cfiles:
+            n_ = f"{os.path.splitext(u.name)[0]}({k_}){os.path.splitext(u.name)[1]}"
+            k_ += 1
+        cfiles[n_] = u.getvalue()
+
+    def _crun(task, base=None):
+        try:
+            with st.status("🧑‍💻 코드 쓰는 중… (보통 1~2분)") as stt:
+                bar = st.progress(0.0)
+                ph = st.empty()
+                r = cr.run(task, cfiles, llm_client.chat, base_code=base,
+                           progress=lambda f, m_: (bar.progress(f), stt.update(label=m_)),
+                           stream_callback=lambda t: ph.code(t[-1200:], language="python"))
+                ph.empty()
+                stt.update(label="✅ 완료" if r["result"]["ok"] else "⚠️ 오류가 남았습니다",
+                           state="complete" if r["result"]["ok"] else "error")
+            return r
+        except Exception as e:
+            st.error(f"처리하지 못했습니다: {e}")
+
+    if not C["versions"]:
+        st.markdown("**예시** — 구별·유형별 건수 표와 차트 · 사업별 집행률 계산 · 두 명단 비교해 빠진 사람 찾기 · 여러 달 파일 합치기")
+        ctask = st.text_area("무엇을 해 드릴까요?", key="code_task", height=120,
+                             placeholder="예) 구별·구분별 민원 건수 표와 구별 평균 처리일수를 엑셀로 만들고, 구별 건수 막대 차트도 넣어 줘.")
+        if st.button("실행", type="primary", icon=":material/play_arrow:", key="code_go", disabled=not ctask.strip()):
+            r = _crun(ctask.strip())
+            if r:
+                C["versions"].append({"code": r["code"], "note": ctask.strip()[:80], "result": r["result"], "log": r["log"]})
+                C["cur"] = 0
+                st.rerun()
+    else:
+        cv = C["versions"][C["cur"]]
+        R_ = cv["result"]
+        cl = [f"{i + 1}판 · {v['note'][:40]}" for i, v in enumerate(C["versions"])]
+        c1, c2, c3 = st.columns([3, 1.2, 1])
+        pk = c1.selectbox("버전", range(len(cl)), index=C["cur"], format_func=lambda i: cl[i], key=f"code_ver_{len(cl)}")
+        if pk != C["cur"]:
+            C["cur"] = pk
+            st.rerun()
+        c2.download_button("⬇ 코드 받기 (.py)", cv["code"].encode("utf-8"), "데이터처리.py", "text/x-python",
+                           key="code_dl", use_container_width=True)
+        if c3.button("새로 하기", key="code_new", use_container_width=True):
+            SS.results["code"] = {"versions": [], "cur": -1}
+            st.rerun()
+        if R_["outputs"] or R_["stdout"]:
+            remember("tool", "데이터 처리: " + cv["note"][:50], R_["stdout"] or None,
+                     {**R_["outputs"], "데이터처리.py": cv["code"].encode("utf-8")})
+        if R_["error"]:
+            (st.error if R_.get("blocked") else st.warning)(
+                ("안전 울타리에 막혔습니다. " if R_.get("blocked") else "실행 중 오류가 났습니다. ") +
+                "아래 '고칠 내용'에 원하는 것을 다시 설명하거나 '오류 고쳐 줘'라고 적어 보세요.")
+            st.code(R_["error"][-1500:], language=None)
+        else:
+            st.caption(f"✅ {R_['sec']:.0f}초 만에 실행됨 · 결과 숫자는 원본과 대조해 확인하세요.")
+            if R_.get("warnings"):
+                st.warning("결과에서 확인이 필요한 점이 있습니다 (원본도 그렇다면 괜찮습니다):\n\n- " + "\n- ".join(R_["warnings"]))
+        if R_["stdout"].strip():
+            st.markdown("**실행 결과 요약**")
+            st.code(R_["stdout"].strip()[-4000:], language=None)
+        for fn, data in R_["outputs"].items():
+            fc1, fc2 = st.columns([3, 1])
+            fc1.markdown(f"📄 **{fn}** · {len(data) / 1024:,.0f}KB")
+            fc2.download_button("⬇ 받기", data, fn.split("/")[-1], key=f"code_out_{C['cur']}_{fn}", use_container_width=True)
+            if fn.lower().endswith((".xlsx", ".csv")):
+                try:
+                    shs, _ = cr.read_tables(fn, data, nrows=200)
+                    if fn.lower().endswith(".csv"):
+                        st.dataframe(shs[""], height=240)
+                    else:
+                        if any(isinstance(v_, str) and v_.startswith("=") for d_ in shs.values() for v_ in d_.to_numpy().ravel()):
+                            st.caption("'='로 시작하는 칸은 수식입니다. 내려받아 엑셀에서 열면 계산된 값이 보입니다.")
+                        tabs = st.tabs(list(shs)[:8])
+                        for tb_, (sn, df_) in zip(tabs, list(shs.items())[:8]):
+                            tb_.dataframe(df_, height=240)
+                except Exception:
+                    pass
+        fx = st.text_area("고칠 내용", key=f"code_fix_{len(cl)}", height=90,
+                          placeholder="예) 구마다 시트를 나눠 줘 / 처리중인 행은 노란색으로 / 합계 행을 맨 아래에 추가")
+        b1, b2 = st.columns([1, 2])
+        if b1.button("고치기", type="primary", icon=":material/edit:", key="code_fix_btn", disabled=not fx.strip()):
+            r = _crun(fx.strip(), base=cv["code"])
+            if r:
+                C["versions"].append({"code": r["code"], "note": fx.strip()[:80], "result": r["result"], "log": r["log"]})
+                C["cur"] = len(C["versions"]) - 1
+                st.rerun()
+        if b2.button("같은 코드로 지금 올린 파일 다시 처리 (AI 없이)", key="code_rerun", icon=":material/replay:", disabled=not cfiles,
+                     help="매달 같은 양식 파일을 처리할 때: 파일만 바꿔 올리고 누르면 AI 없이 몇 초 만에 다시 처리합니다."):
+            with st.spinner("실행 중…"):
+                rr = cr.execute(cv["code"], cfiles)
+                rr["warnings"] = cr.sanity(rr["outputs"]) if rr["ok"] else []
+            C["versions"].append({"code": cv["code"], "note": "같은 코드로 다시 처리: " + ", ".join(cfiles)[:60],
+                                  "result": rr, "log": ["다시 실행"]})
+            C["cur"] = len(C["versions"]) - 1
+            st.rerun()
+        with st.expander("코드 보기", icon=":material/code:"):
+            st.code(cv["code"], language="python")
+
+if PAGE == "tool" and SS.get("tool_mode", "html") == "html":
+    import tool_builder as tb
+    T = SS.results.setdefault("tool", {"versions": [], "cur": -1})
+    with st.expander("이전에 만든 도구 불러와서 고치기", icon=":material/upload_file:"):
+        up = st.file_uploader("도구 파일 (.html)", type=["html", "htm"], key="tool_up")
+        if up is not None and st.button("불러오기", key="tool_load"):
+            import code_runner as _cr
+            h_ = up.getvalue().decode(_cr._encoding(up.getvalue()), "replace")
+            T["versions"].append({"html": h_, "note": f"불러옴: {up.name}", "check": tb.run_check(h_)})
+            T["cur"] = len(T["versions"]) - 1
+            st.rerun()
+
+    def _run(fn, *a):
+        try:
+            with st.status("🛠️ 만드는 중… (보통 1~3분)") as stt:
+                bar = st.progress(0.0)
+                ph = st.empty()
+                r = fn(*a, llm_client.chat, progress=lambda f, m_: (bar.progress(f), stt.update(label=m_)),
+                       stream_callback=lambda t: ph.code(t[-1500:], language="html"))
+                ph.empty()
+                stt.update(label="✅ 완료", state="complete")
+            return r
+        except Exception as e:
+            st.error(f"만들지 못했습니다: {e}")
+
+    if not T["versions"]:
+        st.markdown("**예시** — 연차 일수 계산기 · 출장비 정산표 · 민원 접수 기록장 · CSV 파일 막대 차트 · 회의실 예약 현황판")
+        req = st.text_area("어떤 도구가 필요한가요?", key="tool_req", height=140,
+                           placeholder="예) 입사일과 기준일을 넣으면 근로기준법 기준 연차 일수를 계산해 주는 도구. 계산 근거도 보여 줘.")
+        if st.button("도구 만들기", type="primary", icon=":material/construction:", key="tool_make", disabled=not req.strip()):
+            r = _run(tb.make, req.strip())
+            if r:
+                T["versions"].append({"html": r["html"], "note": "처음 만들기: " + req.strip()[:80], "check": r["check"], "log": r["log"]})
+                T["cur"] = 0
+                st.rerun()
+    else:
+        cur = T["versions"][T["cur"]]
+        html_ = cur["html"]
+        name = tb.title_of(html_)
+        remember("tool", name, None, {f"{name}.html": html_.encode("utf-8")})
+        c1, c2, c3 = st.columns([3, 1.2, 1])
+        labels = [f"{i + 1}판 · {v['note'][:40]}" for i, v in enumerate(T["versions"])]
+        pick = c1.selectbox("버전", range(len(labels)), index=T["cur"], format_func=lambda i: labels[i], key=f"tool_ver_{len(labels)}")
+        if pick != T["cur"]:
+            T["cur"] = pick
+            st.rerun()
+        c2.download_button("⬇ 도구 파일 받기", html_.encode("utf-8"), f"{name}.html", "text/html", key="tool_dl",
+                           use_container_width=True)
+        if c3.button("새로 만들기", key="tool_new", use_container_width=True):
+            SS.results["tool"] = {"versions": [], "cur": -1}
+            st.rerun()
+        ck = cur.get("check") or {}
+        if ck.get("errors"):
+            st.warning("자동 점검에서 문제가 남아 있습니다: " + " / ".join(ck["errors"][:3]) +
+                       " — 아래 '고칠 내용'에 '오류 고쳐 줘'라고 적어 보세요.")
+        elif ck.get("ran"):
+            st.caption(f"✅ 자동 점검 통과 — 입력칸을 채우고 버튼 {ck.get('buttons', 0)}개를 눌러 봤을 때 오류가 없었습니다. "
+                       "계산 결과가 맞는지는 직접 확인하세요.")
+        for w in ck.get("warnings", []):
+            st.caption("⚠️ " + w)
+        show_html(tb.preview_html(html_, 660), 680)
+        st.caption("미리보기는 앱과 분리된 칸에서 돌며 인터넷에 접속할 수 없습니다. 미리보기에서 입력한 기록은 새로고침하면 사라지고, "
+                   "받은 파일을 브라우저로 열면 그 PC에 저장됩니다.")
+        fix = st.text_area("고칠 내용", key=f"tool_fix_{len(labels)}", height=100,
+                           placeholder="예) 결과를 표로 보여 주고 인쇄 버튼을 추가해 줘 / 글자를 더 크게 / 담당자별로 걸러 보기")
+        if st.button("고치기", type="primary", icon=":material/edit:", key="tool_fix_btn", disabled=not fix.strip()):
+            r = _run(tb.revise, html_, fix.strip())
+            if r:
+                T["versions"].append({"html": r["html"], "note": fix.strip()[:80], "check": r["check"], "log": r["log"]})
+                T["cur"] = len(T["versions"]) - 1
+                st.rerun()
+        with st.expander("코드 보기", icon=":material/code:"):
+            st.caption(f"{len(html_):,}자" + (" · 코드가 길어 이제부터는 바꿀 부분만 고칩니다." if len(html_) > tb.FULL_LIMIT else ""))
+            st.code(html_, language="html")
+
+
 if PAGE == "minutes":
     import meeting_minutes as mmin
     page_header("회의록", "회의 녹음 파일을 올리면 PC 안에서 받아쓰고, 논의·결정·조치 사항으로 정리한 회의록 초안을 만듭니다. "
@@ -1802,6 +1997,15 @@ if PAGE == "history":
                                       key=f"hdl_{iid}_{f}", width="stretch")
                 if m["kind"] == "web" and "page.html" in m["files"] and st.toggle("미리보기", key=f"hprev_{iid}"):
                     show_html(history.read_file(iid, "page.html").decode("utf-8", "ignore"), height=520, scrolling=True)
+                tf = next((f for f in m["files"] if f.endswith(".html")), None) if m["kind"] == "tool" else None
+                if tf:
+                    import tool_builder as tb
+                    th = history.read_file(iid, tf).decode("utf-8", "ignore")
+                    tc1, tc2 = st.columns([1, 1])
+                    tc2.button("이 도구 이어서 고치기", key=f"htool_{iid}", icon=":material/edit:", on_click=_open_tool,
+                               args=(th, m["title"]))
+                    if tc1.toggle("미리보기", key=f"htprev_{iid}"):
+                        show_html(tb.preview_html(th, 520), 540)
             with st.popover("삭제", icon=":material/delete:"):
                 st.write("이 결과물을 보관함에서 지울까요? 되돌릴 수 없습니다.")
                 if st.button("지우기", key=f"hdel_{iid}", type="primary"):
